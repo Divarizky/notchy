@@ -397,9 +397,14 @@ struct Win {
     s: f32,
 }
 
+/// NOTCHY_SCALE=<angka> menimpa skala UI (mis. Linux/XWayland dengan RandR fisik DPI tinggi tanpa Xft.dpi)
+fn ui_scale(raw: f32) -> f32 {
+    std::env::var("NOTCHY_SCALE").ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(raw)
+}
+
 impl Win {
     fn new(el: &ActiveEventLoop, kind: WinKind, w: f32, h: f32, pos: impl FnOnce(f32, &ActiveEventLoop) -> PhysicalPosition<i32>) -> Self {
-        let mut s = el.primary_monitor().map(|m| m.scale_factor() as f32).unwrap_or(1.0);
+        let mut s = ui_scale(el.primary_monitor().map(|m| m.scale_factor() as f32).unwrap_or(1.0));
         let attrs = Window::default_attributes()
             .with_title("notchy")
             .with_decorations(false)
@@ -409,7 +414,7 @@ impl Win {
             .with_inner_size(PhysicalSize::new((w * s).round().max(1.0) as u32, (h * s).round().max(1.0) as u32))
             .with_position(pos(s, el));
         let window = el.create_window(platform::window_attrs(attrs, kind)).expect("gagal bikin window");
-        let actual_s = window.scale_factor() as f32;
+        let actual_s = ui_scale(window.scale_factor() as f32);
         if (actual_s - s).abs() > 1e-4 {
             s = actual_s;
             let _ = window.request_inner_size(PhysicalSize::new(
@@ -1377,14 +1382,18 @@ impl App {
         self.sync_notch_size();
     }
 
-    /// Sesuaikan ukuran fisik window notch dengan ukuran aktif saat diam (dan WIN_W×WIN_H saat animasi)
-    /// agar area transparan di Sway/XWayland tidak memblokir input.
+    /// Linux saja: sesuaikan ukuran fisik window notch dengan ukuran aktif saat diam (dan WIN_W×WIN_H saat animasi)
+    /// agar area transparan di Sway/XWayland tidak memblokir input. Windows tidak perlu (layered window tembus klik).
     fn sync_notch_size(&mut self) {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
         let Some(win) = self.notch.as_ref() else { return };
         let (tw, th) = if self.shape_moving {
             (WIN_W, WIN_H)
         } else {
-            (self.w.cur.ceil().max(40.0), self.h.cur.ceil().max(8.0))
+            // margin: sisi 24 (area tangkap hover peek) dan bawah 24 (bayangan expanded), jangan terpotong
+            ((self.w.cur.ceil().max(40.0) + 48.0).min(WIN_W), (self.h.cur.ceil().max(8.0) + 24.0).min(WIN_H))
         };
         let cur_w = win.pm.width() as f32 / win.s;
         let cur_h = win.pm.height() as f32 / win.s;
@@ -2263,7 +2272,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
-                let new_s = scale_factor as f32;
+                let new_s = ui_scale(scale_factor as f32);
                 if is_notch {
                     if let Some(w) = self.notch.as_mut() {
                         let log_w = w.pm.width() as f32 / w.s;

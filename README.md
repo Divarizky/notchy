@@ -46,6 +46,7 @@ Paket `.deb` lokal: `cargo build --release && cargo deb --no-build` (butuh `carg
 
 Target: sesi X11 atau Wayland lewat XWayland (butuh compositor untuk transparansi: GNOME, KDE, XFCE, Sway+XWayland, dll).
 Native Wayland (layer-shell) belum ada.
+Kalau notch tampil terlalu besar (RandR melaporkan DPI fisik tinggi tanpa `Xft.dpi`), set `NOTCHY_SCALE=1` untuk menimpa skala UI.
 
 ```sh
 cargo build --release
