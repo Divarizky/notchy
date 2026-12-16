@@ -103,7 +103,7 @@ impl Tracker {
             let (st, busy, title, artist, end) = (state.clone(), self.inflight.clone(), t.title.clone(), t.artist.clone(), t.dur_ms);
             thread::spawn(move || {
                 let _guard = ResetOnDrop(busy);
-                let lyrics = fetch_lyrics(&artist, &title, end / 1000).unwrap_or_default();
+                let lyrics = fetch_lyrics(&artist, &title, (end + 500) / 1000).unwrap_or_default();
                 {
                     let mut s = st.lock().unwrap();
                     if s.title == title && s.artist == artist {
