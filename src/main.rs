@@ -684,6 +684,11 @@ fn pill_text(snap: &Snap) -> String {
     }
 }
 
+/// Lebar pill lirik mengikuti teks; 92 = ruang ikon & padding (lihat `mw` di draw_notch).
+fn pill_width(text_w: f32) -> f32 {
+    (text_w + 92.0).clamp(260.0, 320.0)
+}
+
 // ---------------------------------------------------------------- snapshot state
 struct Snap {
     title: String,
@@ -897,7 +902,9 @@ impl App {
         } else if snap.activity.is_some() {
             (280.0, 44.0)
         } else if self.lyric_pill(snap) {
-            (380.0, 32.0)
+            // Linux: lebar tetap, supaya window tidak di-resize tiap ganti baris lirik
+            let w = if cfg!(windows) { pill_width(self.bold.width(&pill_text(snap), 13.0)) } else { 320.0 };
+            (w, 32.0)
         } else if self.peeking(snap) {
             PEEK
         } else {
@@ -1380,6 +1387,41 @@ impl App {
         }
         platform::present(win.hwnd, &win.pm);
         self.sync_notch_size();
+    }
+
+    /// Ganti skala notch: buat ulang pixmap & ketengahkan. Mengembalikan ukuran fisik yang harus diminta.
+    fn rescale_notch(&mut self, el: &ActiveEventLoop, new_s: f32) -> Option<(u32, u32)> {
+        let w = self.notch.as_mut()?;
+        let nw = (w.pm.width() as f32 / w.s * new_s).round().max(1.0) as u32;
+        let nh = (w.pm.height() as f32 / w.s * new_s).round().max(1.0) as u32;
+        w.s = new_s;
+        w.pm = Pixmap::new(nw, nh)?;
+        if let Some(m) = w.window.current_monitor().or_else(|| el.primary_monitor()) {
+            let (mx, my, mw) = (m.position().x, m.position().y, m.size().width as i32);
+            w.window.set_outer_position(PhysicalPosition::new(mx + (mw - nw as i32) / 2, my));
+        }
+        self.last_sig = 0;
+        w.window.request_redraw();
+        Some((nw, nh))
+    }
+
+    /// Windows: event DPI bisa terlewat sehingga notch tertinggal di skala lama (kegedean sampai restart).
+    fn heal_scale(&mut self, el: &ActiveEventLoop) {
+        if !cfg!(windows) {
+            return;
+        }
+        let Some(w) = &self.notch else { return };
+        let Some(m) = w.window.current_monitor() else { return };
+        let (old_s, new_s) = (w.s, ui_scale(m.scale_factor() as f32));
+        if (new_s - old_s).abs() < 1e-4 {
+            return;
+        }
+        eprintln!("[notchy] skala basi {old_s} -> {new_s}");
+        if let Some((nw, nh)) = self.rescale_notch(el, new_s) {
+            if let Some(w) = &self.notch {
+                let _ = w.window.request_inner_size(PhysicalSize::new(nw, nh));
+            }
+        }
     }
 
     /// Linux saja: sesuaikan ukuran fisik window notch dengan ukuran aktif saat diam (dan WIN_W×WIN_H saat animasi)
@@ -2274,22 +2316,8 @@ impl ApplicationHandler for App {
             WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
                 let new_s = ui_scale(scale_factor as f32);
                 if is_notch {
-                    if let Some(w) = self.notch.as_mut() {
-                        let log_w = w.pm.width() as f32 / w.s;
-                        let log_h = w.pm.height() as f32 / w.s;
-                        w.s = new_s;
-                        let nw = (log_w * new_s).round().max(1.0) as u32;
-                        let nh = (log_h * new_s).round().max(1.0) as u32;
+                    if let Some((nw, nh)) = self.rescale_notch(el, new_s) {
                         let _ = inner_size_writer.request_inner_size(PhysicalSize::new(nw, nh));
-                        if let Some(pm) = Pixmap::new(nw, nh) {
-                            w.pm = pm;
-                        }
-                        if let Some(m) = w.window.current_monitor().or_else(|| el.primary_monitor()) {
-                            let (mx, my, mw) = (m.position().x, m.position().y, m.size().width as i32);
-                            w.window.set_outer_position(PhysicalPosition::new(mx + (mw - nw as i32) / 2, my));
-                        }
-                        self.last_sig = 0;
-                        w.window.request_redraw();
                     }
                 } else if is_pip {
                     if let Some(w) = self.pip.as_mut() {
@@ -2427,6 +2455,7 @@ impl ApplicationHandler for App {
             return;
         }
         self.sync_pip(el);
+        self.heal_scale(el);
         if self.cliptest && self.t0.elapsed() > Duration::from_secs(3) {
             self.cliptest = false;
             let item = self.shared.lock().unwrap().clips.first().cloned();
@@ -2717,4 +2746,14 @@ fn demo_state(s: &mut Shared) {
     let rows = ["Waiting in a car", "사랑해 너를 영원히", "ありがとう きょう", "Hold me closer now", "안녕 하세요"];
     s.lyrics = rows.iter().enumerate().map(|(i, t)| (i as i64 * 30_000, t.to_string())).collect();
     s.roman = s.lyrics.iter().map(|l| roman::romanize(&l.1)).collect();
+}
+
+#[cfg(test)]
+mod pill_tests {
+    #[test]
+    fn pill_width_follows_text_within_bounds() {
+        assert_eq!(super::pill_width(0.0), 260.0);
+        assert_eq!(super::pill_width(200.0), 292.0);
+        assert_eq!(super::pill_width(999.0), 320.0);
+    }
 }
