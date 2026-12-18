@@ -685,8 +685,8 @@ fn pill_text(snap: &Snap) -> String {
 }
 
 /// Lebar pill lirik mengikuti teks; 92 = ruang ikon & padding (lihat `mw` di draw_notch).
-fn pill_width(text_w: f32) -> f32 {
-    (text_w + 92.0).clamp(260.0, 320.0)
+fn pill_width(text_w: f32, max_w: f32) -> f32 {
+    (text_w + 92.0).min(max_w).max(260.0)
 }
 
 // ---------------------------------------------------------------- snapshot state
@@ -903,13 +903,20 @@ impl App {
             (280.0, 44.0)
         } else if self.lyric_pill(snap) {
             // Linux: lebar tetap, supaya window tidak di-resize tiap ganti baris lirik
-            let w = if cfg!(windows) { pill_width(self.bold.width(&pill_text(snap), 13.0)) } else { 320.0 };
+            let w = if cfg!(windows) { pill_width(self.bold.width(&pill_text(snap), 13.0), self.pill_max()) } else { 320.0 };
             (w, 32.0)
         } else if self.peeking(snap) {
             PEEK
         } else {
             (230.0, 32.0)
         }
+    }
+
+    /// Batas pill lirik: 50% lebar monitor, tidak melebihi window notch.
+    fn pill_max(&self) -> f32 {
+        let Some(n) = &self.notch else { return WIN_W };
+        let win_w = n.pm.width() as f32 / n.s;
+        n.window.current_monitor().map_or(win_w, |m| (m.size().width as f32 / n.s * 0.5).min(win_w))
     }
 
     fn x0(&self) -> f32 {
@@ -2271,12 +2278,17 @@ impl ApplicationHandler for App {
         if self.notch.is_some() {
             return;
         }
-        let win = Win::new(el, WinKind::Notch, WIN_W, WIN_H, |s, el| {
+        // Windows: window selebar setengah monitor supaya pill lirik panjang tidak terpotong (area transparan tembus klik)
+        let win_w = match el.primary_monitor() {
+            Some(m) if cfg!(windows) => (m.size().width as f32 / ui_scale(m.scale_factor() as f32) * 0.5).max(WIN_W),
+            _ => WIN_W,
+        };
+        let win = Win::new(el, WinKind::Notch, win_w, WIN_H, |s, el| {
             let (mx, my, mw) = el
                 .primary_monitor()
                 .map(|m| (m.position().x, m.position().y, m.size().width as i32))
                 .unwrap_or((0, 0, 1920));
-            PhysicalPosition::new(mx + (mw - (WIN_W * s) as i32) / 2, my)
+            PhysicalPosition::new(mx + (mw - (win_w * s) as i32) / 2, my)
         });
         self.notch = Some(win);
         self.w.cur = 150.0;
@@ -2752,8 +2764,8 @@ fn demo_state(s: &mut Shared) {
 mod pill_tests {
     #[test]
     fn pill_width_follows_text_within_bounds() {
-        assert_eq!(super::pill_width(0.0), 260.0);
-        assert_eq!(super::pill_width(200.0), 292.0);
-        assert_eq!(super::pill_width(999.0), 320.0);
+        assert_eq!(super::pill_width(0.0, 960.0), 260.0);
+        assert_eq!(super::pill_width(200.0, 960.0), 292.0);
+        assert_eq!(super::pill_width(2000.0, 960.0), 960.0);
     }
 }
