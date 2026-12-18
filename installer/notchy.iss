@@ -6,7 +6,7 @@
 
 #define AppName "notchy"
 #ifndef AppVersion
-  #define AppVersion "0.3.5"
+  #define AppVersion "0.3.6"
 #endif
 #define AppExe "notchy.exe"
 #ifndef BuildDir
