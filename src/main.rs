@@ -402,6 +402,10 @@ fn ui_scale(raw: f32) -> f32 {
     std::env::var("NOTCHY_SCALE").ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(raw)
 }
 
+fn top_offset() -> i32 {
+    std::env::var("NOTCHY_TOP_OFFSET").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0)
+}
+
 impl Win {
     fn new(el: &ActiveEventLoop, kind: WinKind, w: f32, h: f32, pos: impl FnOnce(f32, &ActiveEventLoop) -> PhysicalPosition<i32>) -> Self {
         let mut s = ui_scale(el.primary_monitor().map(|m| m.scale_factor() as f32).unwrap_or(1.0));
@@ -902,8 +906,8 @@ impl App {
         } else if snap.activity.is_some() {
             (280.0, 44.0)
         } else if self.lyric_pill(snap) {
-            // Linux: lebar tetap, supaya window tidak di-resize tiap ganti baris lirik
-            let w = if cfg!(windows) { pill_width(self.bold.width(&pill_text(snap), 13.0), self.pill_max()) } else { 320.0 };
+            // Double-buffered fixed window + XShape membuat lebar pill lirik dinamis aman tanpa resize flicker di Linux.
+            let w = pill_width(self.bold.width(&pill_text(snap), 13.0), self.pill_max());
             (w, 32.0)
         } else if self.peeking(snap) {
             PEEK
@@ -1403,9 +1407,9 @@ impl App {
         let nh = (w.pm.height() as f32 / w.s * new_s).round().max(1.0) as u32;
         w.s = new_s;
         w.pm = Pixmap::new(nw, nh)?;
-        if let Some(m) = w.window.current_monitor().or_else(|| el.primary_monitor()) {
+        if let Some(m) = el.primary_monitor().or_else(|| w.window.current_monitor()) {
             let (mx, my, mw) = (m.position().x, m.position().y, m.size().width as i32);
-            w.window.set_outer_position(PhysicalPosition::new(mx + (mw - nw as i32) / 2, my));
+            w.window.set_outer_position(PhysicalPosition::new(mx + (mw - nw as i32) / 2, my + top_offset()));
         }
         self.last_sig = 0;
         w.window.request_redraw();
@@ -1434,7 +1438,9 @@ impl App {
     /// Linux saja: sesuaikan ukuran fisik window notch dengan ukuran aktif saat diam (dan WIN_W×WIN_H saat animasi)
     /// agar area transparan di Sway/XWayland tidak memblokir input. Windows tidak perlu (layered window tembus klik).
     fn sync_notch_size(&mut self) {
-        if !cfg!(target_os = "linux") {
+        // Keep fixed WIN_W x WIN_H window on Linux/XWayland unless explicitly opted in;
+        // XShape (SK::INPUT) already passes clicks through transparent pixels without resize flicker.
+        if !cfg!(target_os = "linux") || std::env::var_os("NOTCHY_DYNAMIC_RESIZE").is_none() {
             return;
         }
         let Some(win) = self.notch.as_ref() else { return };
@@ -2278,9 +2284,9 @@ impl ApplicationHandler for App {
         if self.notch.is_some() {
             return;
         }
-        // Windows: window selebar setengah monitor supaya pill lirik panjang tidak terpotong (area transparan tembus klik)
+        // Window selebar setengah monitor supaya pill lirik panjang tidak terpotong (area transparan tembus klik via layered/XShape).
         let win_w = match el.primary_monitor() {
-            Some(m) if cfg!(windows) => (m.size().width as f32 / ui_scale(m.scale_factor() as f32) * 0.5).max(WIN_W),
+            Some(m) => (m.size().width as f32 / ui_scale(m.scale_factor() as f32) * 0.5).max(WIN_W),
             _ => WIN_W,
         };
         let win = Win::new(el, WinKind::Notch, win_w, WIN_H, |s, el| {
@@ -2288,7 +2294,7 @@ impl ApplicationHandler for App {
                 .primary_monitor()
                 .map(|m| (m.position().x, m.position().y, m.size().width as i32))
                 .unwrap_or((0, 0, 1920));
-            PhysicalPosition::new(mx + (mw - (win_w * s) as i32) / 2, my)
+            PhysicalPosition::new(mx + (mw - (win_w * s) as i32) / 2, my + top_offset())
         });
         self.notch = Some(win);
         self.w.cur = 150.0;
@@ -2350,9 +2356,9 @@ impl ApplicationHandler for App {
                         if let Some(pm) = Pixmap::new(size.width, size.height) {
                             w.pm = pm;
                         }
-                        if let Some(m) = w.window.current_monitor().or_else(|| el.primary_monitor()) {
+                        if let Some(m) = el.primary_monitor().or_else(|| w.window.current_monitor()) {
                             let (mx, my, mw) = (m.position().x, m.position().y, m.size().width as i32);
-                            w.window.set_outer_position(PhysicalPosition::new(mx + (mw - size.width as i32) / 2, my));
+                            w.window.set_outer_position(PhysicalPosition::new(mx + (mw - size.width as i32) / 2, my + top_offset()));
                         }
                         self.last_sig = 0;
                         w.window.request_redraw();

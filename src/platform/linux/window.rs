@@ -49,6 +49,9 @@ const HIT_ALPHA: u8 = 1;
 struct Win {
     gc: Gcontext,
     depth: u8,
+    /// offscreen backbuffer pixmap to avoid partial-frame tearing on XWayland
+    back: u32,
+    back_size: (u16, u16),
     /// region input yang terakhir dipasang (x, y, w, h)
     shape: Option<(i16, i16, u16, u16)>,
 }
@@ -143,6 +146,9 @@ pub fn set_activatable(win: WinId, on: bool) {
 pub fn forget(win: WinId) {
     if let Some(w) = WINS.with(|c| c.borrow_mut().remove(&win)) {
         with_x(|x| {
+            if w.back != 0 {
+                let _ = x.conn.free_pixmap(w.back);
+            }
             let _ = x.conn.free_gc(w.gc);
             let _ = x.conn.flush();
         });
@@ -169,7 +175,7 @@ pub fn present(win: WinId, pm: &Pixmap) {
                 if x.conn.create_gc(gc, win, &CreateGCAux::new()).is_err() {
                     return;
                 }
-                c.insert(win, Win { gc, depth, shape: None });
+                c.insert(win, Win { gc, depth, back: 0, back_size: (0, 0), shape: None });
             }
             let ws = c.get_mut(&win).unwrap();
             BUF.with(|b| {
@@ -200,6 +206,23 @@ pub fn present(win: WinId, pm: &Pixmap) {
                         rect.into_iter().map(|(x, y, width, height)| Rectangle { x, y, width, height }).collect();
                     let _ = x.conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, win, 0, 0, &rects);
                 }
+                // Gambar seluruh chunk ke offscreen backbuffer pixmap dulu, lalu satu CopyArea ke window
+                // agar compositor XWayland/Mutter tidak pernah membaca frame setengah jadi.
+                let (pw, ph) = (w as u16, h as u16);
+                if ws.back == 0 || ws.back_size != (pw, ph) {
+                    if ws.back != 0 {
+                        let _ = x.conn.free_pixmap(ws.back);
+                    }
+                    let back = x.conn.generate_id().unwrap_or(0);
+                    if back != 0 && x.conn.create_pixmap(ws.depth, back, win, pw, ph).is_ok() {
+                        ws.back = back;
+                        ws.back_size = (pw, ph);
+                    } else {
+                        ws.back = 0;
+                        ws.back_size = (0, 0);
+                    }
+                }
+                let target = if ws.back != 0 { ws.back } else { win };
                 // satu request PutImage dibatasi ukuran maksimum request: kirim per potongan baris
                 let max = x.conn.maximum_request_bytes().saturating_sub(64);
                 let rows = (max / (w * 4)).clamp(1, h);
@@ -208,9 +231,9 @@ pub fn present(win: WinId, pm: &Pixmap) {
                     let n = rows.min(h - y);
                     let _ = x.conn.put_image(
                         ImageFormat::Z_PIXMAP,
-                        win,
+                        target,
                         ws.gc,
-                        w as u16,
+                        pw,
                         n as u16,
                         0,
                         y as i16,
@@ -219,6 +242,9 @@ pub fn present(win: WinId, pm: &Pixmap) {
                         &buf[y * w * 4..(y + n) * w * 4],
                     );
                     y += n;
+                }
+                if ws.back != 0 {
+                    let _ = x.conn.copy_area(ws.back, win, ws.gc, 0, 0, 0, 0, pw, ph);
                 }
                 let _ = x.conn.flush();
             });
